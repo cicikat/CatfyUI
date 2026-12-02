@@ -17,6 +17,10 @@
     }
 
     function renderRun(run) {
+        const jobs = run.shots.flatMap(shot => shot.slots.map(slot => state?.jobs.find(job => job.id === slot.jobs.at(-1)))).filter(Boolean);
+        const complete = jobs.filter(job => job.status === 'completed').length;
+        const failed = jobs.filter(job => ['failed', 'interrupted', 'cancelled'].includes(job.status)).length;
+        const current = jobs.find(job => job.status === 'running');
         const shots = run.shots.map(shot => {
             const slots = shot.slots.map(slot => {
                 const id = slot.jobs.at(-1);
@@ -39,10 +43,12 @@
         if (['paused', 'blocked'].includes(run.status)) actions.push(['resume', '继续']);
         if (run.status === 'running') actions.push(['check', '立即检查']);
         if (!['completed', 'attention', 'stopped'].includes(run.status)) actions.push(['stop', '停止并取消本次任务']);
-        return `<article class="composer agent-run">
+        return `<article class="composer agent-run" id="run-${esc(run.id)}">
             <div class="agent-run-head"><strong>${esc(labels[run.status] || run.status)}</strong>
             <small>${formatTime(run.created)} · ${esc(run.model)}</small></div>
             <p class="agent-pre">${esc(run.instruction)}</p>
+            <p role="status">已完成 ${complete} / ${run.shots.length} 镜 · 异常 ${failed} 镜${current ? ` · 当前：${esc(current.title)} · ${esc(current.stage)}` : ''}</p>
+            <progress value="${complete}" max="${Math.max(1, run.shots.length)}" style="width:100%" aria-label="分镜生成进度"></progress>
             <p class="agent-muted">已提交 ${run.used} / ${run.budget} 条 · ${run.minutes} 分钟巡检
             ${run.status === 'running' ? ' · 下次 ' + formatTime(run.next) : ''}
             · ${run.review ? '视觉模型抽帧审查' : '技术状态检查，成片待人工审片'}</p>
