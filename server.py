@@ -3,12 +3,19 @@ import contextlib, csv, ctypes, hashlib, io, json, math, mimetypes, os, random, 
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import psutil
+import tempfile
 import studio_agent
+from film_director import Director
 
 ROOT=Path(__file__).resolve().parent
-H3 = Path(os.environ.get('CATFYUI_H3_ROOT') or ROOT / 'engines' / 'FreeVideo-H3')
-COMFY = Path(os.environ.get('CATFYUI_COMFY_ROOT') or ROOT / 'engines' / 'ComfyUI')
-FF = Path(os.environ.get('CATFYUI_FFMPEG') or shutil.which('ffmpeg') or ROOT / 'ffmpeg.exe')
+LOCAL_CONFIG=ROOT/'data/engines.json'
+try: ENGINE_CONFIG=json.loads(LOCAL_CONFIG.read_text(encoding='utf-8'))
+except (OSError, ValueError): ENGINE_CONFIG={}
+def engine_path(env,key,candidates):
+    return Path(os.environ.get(env) or ENGINE_CONFIG.get(key) or next((str(p) for p in candidates if p.is_dir()),str(candidates[0])))
+H3 = engine_path('CATFYUI_H3_ROOT','h3',[Path('D:/aii/FreeVideo-H3'),ROOT/'engines/FreeVideo-H3'])
+COMFY = engine_path('CATFYUI_COMFY_ROOT','comfy',[Path('D:/aii/ComfyUI-Wan22'),ROOT/'engines/ComfyUI'])
+FF = Path(os.environ.get('CATFYUI_FFMPEG') or shutil.which('ffmpeg') or ENGINE_CONFIG.get('ffmpeg') or next(iter(Path('D:/aii/ffmpeg-master-latest-win64-gpl-shared').glob('**/ffmpeg.exe')), ROOT/'ffmpeg.exe'))
 PORT=int(os.environ.get('VIDEO_STUDIO_PORT','8788')); URL=f'http://127.0.0.1:{PORT}'
 for name in ['data','assets','jobs','workflows']: (ROOT/name).mkdir(exist_ok=True)
 DB=ROOT/'data/studio.sqlite'; mutex=threading.RLock(); wake=threading.Event(); stopped=threading.Event(); active={}; runtime={'phase':'就绪'}
@@ -60,10 +67,48 @@ def workflows():
     if not FF.is_file():
         missing.append('FFmpeg')
     return [dict(id='h3-'+t,name='H3 '+t.title(),ready=h3ready,adapter='H3 原生引擎 · 现有 JSON 适配',detail=desc if h3ready else '需要配置 FreeVideo-H3、工作流及 FFmpeg') for t,desc in [('light','快速预览 · 8 + 3 步'),('high','正式素材 · 16 步'),('max','精细生成 · 20 步')]]+[dict(id='wan22',name='Wan 2.2',ready=not missing,adapter='ComfyUI · 现有 JSON 工作流',detail='缺少模型：'+', '.join(missing) if missing else 'TI2V 5B · 首帧 / 文生视频')]
+# Preparation is asynchronous: polling remains available while GPU checks run.
+preparation={'status':'idle','workflow':'','message':'首次使用请一键配置；生成时自动加载模型。'}
+prepare_lock=threading.Lock()
+def prepare_engine(workflow):
+    if workflow not in {w['id'] for w in workflows()}:raise ValueError('未知工作流')
+    with prepare_lock:
+        if preparation['status']=='running':return dict(preparation)
+        if preparation['status']=='ready' and preparation['workflow']==workflow:return dict(preparation)
+        if active:raise ValueError('正在生成，请等待当前任务完成后再检查模型')
+        preparation.update(status='running',workflow=workflow,message='正在识别本机模型并检查运行环境…')
+    def run():
+        try:
+            initialize_templates()
+            model=next(w for w in workflows() if w['id']==workflow)
+            if not model['ready']:raise RuntimeError(model['detail']+'。请检查 D:\\aii 中的引擎安装是否完整，然后重试。')
+            python=Path(read(H3/'machine.json')['python']) if workflow.startswith('h3-') else Path(os.environ.get('CATFYUI_COMFY_PYTHON') or COMFY/'.venv/Scripts/python.exe')
+            if not python.is_file():raise RuntimeError('模型的 Python 环境缺失，请修复引擎安装后重试')
+            if workflow.startswith('h3-'):
+                m=read(H3/'machine.json')
+                for key in ('cache','base','checkpoint','model_paths'):
+                    if not Path(m.get(key,'__missing__')).exists():raise RuntimeError('模型文件缺失：'+key+'，请修复 FreeVideo-H3 安装后重试')
+            preparation.update(message='正在检查 GPU 和视频工具，首次检查可能需要一分钟…')
+            flags=getattr(subprocess,'CREATE_NO_WINDOW',0)
+            result=subprocess.run([str(python),'-c',"import torch; assert torch.cuda.is_available(), '未检测到可用 NVIDIA GPU'; print(torch.cuda.get_device_name(0))"],capture_output=True,timeout=120,creationflags=flags)
+            if result.returncode:raise RuntimeError('GPU 检查失败：'+result.stderr.decode('utf-8','replace')[-800:])
+            result=subprocess.run([str(FF),'-version'],capture_output=True,timeout=15,creationflags=flags)
+            if result.returncode:raise RuntimeError('FFmpeg 无法运行，请修复视频工具后重试')
+            write(LOCAL_CONFIG,dict(h3=str(H3),comfy=str(COMFY),ffmpeg=str(FF)))
+            preparation.update(status='ready',message='已配置，可以生成。点击生成后自动加载模型；首次加载需要等待。')
+        except Exception as e:preparation.update(status='error',message=str(e))
+    threading.Thread(target=run,daemon=True).start()
+    return dict(preparation)
+
+def initialize_templates():
+    for name,source in {'h3':H3/'example_workflows/FreeVideo-All-in-One.json','wan':COMFY/'user/default/workflows/wan22_5b_i2v_template.json'}.items():
+        dest=ROOT/'workflows'/f'{name}-source.json'
+        if not dest.exists() and source.is_file():shutil.copy2(source,dest)
+
 def default_asset_root():
     return str(ROOT / 'assets')
 def validate(raw,require_ready=True,asset_connection=None):
-    o={**DEFAULT,**raw}; models={m['id']:m for m in workflows()}
+    o={**DEFAULT,**raw}; o.pop('director_project',None); models={m['id']:m for m in workflows()}
     if o['workflow'] not in models:raise ValueError('未知工作流')
     if require_ready and not models[o['workflow']]['ready']:raise ValueError(models[o['workflow']]['detail'])
     o['prompt']=str(o['prompt']).strip()
@@ -227,7 +272,9 @@ def execute_wan(jid,o,folder):
     graph=wan_graph(o,folder); info=req('/object_info')
     absent=[n['class_type'] for n in graph.values() if n['class_type'] not in info]
     if absent:raise RuntimeError('ComfyUI 缺少节点：'+', '.join(absent))
-    result=req('/prompt',{'prompt':graph,'client_id':'video-studio-'+jid});pid=result['prompt_id'];write(folder/'comfy-prompt.json',result)
+    result=req('/prompt',{'prompt':graph,'client_id':'video-studio-'+jid});write(folder/'comfy-prompt.json',result)
+    return receive_wan(jid,folder,result['prompt_id'])
+def receive_wan(jid,folder,pid):
     start=time.time()
     while time.time()-start<8*3600:
         hist=req('/history/'+pid)
@@ -259,8 +306,13 @@ def worker():
         jid=r['id'];folder=ROOT/'jobs'/jid;folder.mkdir(exist_ok=True)
         try:
             if cancelled(jid):raise InterruptedError('已取消')
-            o=validate(json.loads(r['options']));write(folder/'options.json',o)
-            output=execute_wan(jid,o,folder) if o['workflow']=='wan22' else execute_h3(jid,o,folder)
+            options=json.loads(r['options'])
+            receipt=folder/'comfy-prompt.json'
+            if options.get('director_project') and options['workflow']=='wan22' and receipt.is_file():
+                output=receive_wan(jid,folder,read(receipt)['prompt_id'])
+            else:
+                o=validate(options);write(folder/'options.json',o)
+                output=execute_wan(jid,o,folder) if o['workflow']=='wan22' else execute_h3(jid,o,folder)
             if cancelled(jid):raise InterruptedError('已取消')
             update(jid,stage='全量解码检查',progress=.96)
             check=subprocess.run([str(FF),'-v','error','-xerror','-i',str(output),'-map','0:v:0','-f','null','-'],capture_output=True,creationflags=subprocess.CREATE_NO_WINDOW)
@@ -349,11 +401,25 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/style.css':return self.file(ROOT/'style.css')
             if path=='/agent.js':return self.file(ROOT/'agent.js')
             if path=='/agent.css':return self.file(ROOT/'agent.css')
+            if path=='/director.js':return self.file(ROOT/'director.js')
+            if path=='/api/films':return self.reply(director().list())
+            if path.startswith('/media/films/'):
+                pid,kind,filename=path.removeprefix('/media/films/').split('/')
+                return self.file(director().artifact(pid,kind,filename),'download' in q)
+            if path.startswith('/api/films/') and path.endswith('/package'):
+                pid=path.removeprefix('/api/films/').removesuffix('/package')
+                with tempfile.TemporaryDirectory(prefix='catfy-film-') as folder:
+                    package=Path(folder)/f'CatfyUI-{pid}.zip'
+                    director().bundle(pid,package,'media' in q)
+                    return self.file(package,True)
+            if path.startswith('/api/films/'):
+                pid=path.removeprefix('/api/films/')
+                return self.reply(director().state(pid, q.get('revision',[None])[0]))
             if path=='/api/agent':return self.reply(agent().state())
             if path=='/api/state':
                 with db() as c:items=[dict(r) for r in c.execute('SELECT * FROM jobs ORDER BY created DESC,id DESC LIMIT 1000')]
                 for r in items:r['options']=json.loads(r['options'])
-                return self.reply({'jobs':items,'workflows':workflows(),'paused':setting('paused',False),'drafts':setting('drafts',{}),'asset_root':setting('asset_root',default_asset_root()),'defaults':DEFAULT,'busy':resource_busy(),'url':URL})
+                return self.reply({'preparation':dict(preparation),'jobs':items,'workflows':workflows(),'paused':setting('paused',False),'drafts':setting('drafts',{}),'asset_root':setting('asset_root',default_asset_root()),'defaults':DEFAULT,'busy':resource_busy(),'url':URL})
             if path=='/api/assets':
                 term=q.get('q',[''])[0]
                 with db() as c:items=[dict(r) for r in c.execute('SELECT * FROM assets WHERE name LIKE ? ORDER BY name LIMIT 1000',('%'+term+'%',))]
@@ -393,8 +459,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(asset(dest))
             if length>8*1024**2:raise ValueError('请求过大')
             data=json.loads(self.rfile.read(length) or '{}')
+            if path=='/api/films/start':return self.reply(director().start(data))
+            if path.startswith('/api/films/'):
+                pid,action=path.removeprefix('/api/films/').split('/')
+                return self.reply(director().action(pid,action,data))
             if path.startswith('/api/agent/'):
                 return self.reply(agent().action(path.rsplit('/',1)[-1],data))
+            if path=='/api/engines/prepare':return self.reply(prepare_engine(data.get('workflow','h3-light')))
             if path=='/api/settings':
                 if data.get('workflow') not in [w['id'] for w in workflows()]:raise ValueError('无效工作流草稿')
                 with mutex:
@@ -451,9 +522,16 @@ class Handler(BaseHTTPRequestHandler):
 def agent():
     return studio_agent.Agent(sys.modules[__name__])
 
+def director():
+    return Director(sys.modules[__name__])
+
 def main():
-    server=ThreadingHTTPServer(('127.0.0.1',PORT),Handler);initialize();threading.Thread(target=worker,daemon=True).start();print('AI 视频工作台 '+URL,flush=True)
+    server=ThreadingHTTPServer(('127.0.0.1',PORT),Handler);initialize();print('AI 视频工作台 '+URL,flush=True)
     agent().initialize()
+    director().initialize()
+    director().recover_jobs()
+    threading.Thread(target=worker,daemon=True).start()
+    threading.Thread(target=director().loop,daemon=True).start()
     threading.Thread(target=agent().loop,daemon=True).start()
     try:server.serve_forever()
     finally:stopped.set();server.server_close()
