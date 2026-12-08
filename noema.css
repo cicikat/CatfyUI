@@ -1,0 +1,94 @@
+/* NOEMA visual layer for CatfyUI Studio (M01).
+   Design language from the NOEMA V0.1 prototype: warm white, low-saturation
+   grey-green, hairline borders, generous whitespace, serif/sans hierarchy.
+   Loaded last so it restyles the existing FRAME components without
+   duplicating them. */
+:root{--bg:#f5f4f1;--paper:#fffefa;--panel:#fffefa;--panel2:#e9eee7;--line:#e5e5de;
+  --muted:#777e75;--text:#232824;--accent:#3c5b4b;--accentdim:#e9eee7;--side:#eeeee8}
+body{background:var(--bg);color:var(--text);font-family:'DM Sans','PingFang SC','Microsoft YaHei',sans-serif}
+.sidebar{background:var(--side);border-right:1px solid var(--line)}
+.brand>b{background:#344c40;color:#fff;transform:none;border-radius:50%;font-size:22px}
+.brand small{color:var(--muted)}
+.workspace{border-color:#d9ddd4;background:#f9f9f5}
+.dot{background:#6c9978;box-shadow:none}
+.nav{color:#62695f}
+.nav.active{background:#dce5da;color:#284637}
+.nav em{background:#e3e9df;color:#3a5946}
+.nav-group{font-size:10px;letter-spacing:.12em;color:var(--muted);margin:14px 10px 6px}
+.project-switch-label{display:grid;gap:5px;font-size:11px;color:var(--muted);margin:0 2px}
+.project-switch-label select{background:#f9f9f5;border:1px solid #d9ddd4;border-radius:8px;padding:8px;color:var(--text)}
+.local-badge{color:var(--muted)}
+button{background:var(--paper);border-color:var(--line);color:var(--text)}
+button:hover{background:#eff2ec}
+button.primary,.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button.primary:hover,.primary:hover{background:#2f4a3c}
+input,textarea,select{background:#fafaf7;color:var(--text);border-color:#dedfd8}
+input:focus,textarea:focus,select:focus{border-color:#8ca896;outline:1px solid #8ca896}
+.shell header{background:var(--bg);border-bottom:1px solid var(--line)}
+.engine-pill{background:var(--paper);border:1px solid var(--line)}
+.composer,.queue-panel,.agent-form,.panel{background:var(--paper);border:1px solid var(--line);border-radius:10px;box-shadow:0 12px 40px #26392b0b}
+.prompt-wrap{background:#fafaf7;border-color:#dedfd8}
+.drop-zone{background:#fafaf7;border-color:#c9d2c5}
+.model-card{background:var(--paper);border-color:var(--line)}
+.model-card.selected{border-color:var(--accent);background:#f2f5ee}
+.task,.video-card,.asset-card{background:var(--paper);border-color:var(--line)}
+dialog{background:var(--paper);color:var(--text);border:1px solid var(--line);border-radius:13px}
+#toast{background:#344b3f;color:#fff}
+.eyebrow{color:var(--muted);letter-spacing:.18em}
+.page-heading h1{font-family:'Manrope','Microsoft YaHei',sans-serif;letter-spacing:-.5px}
+.warning{background:#f7ecec;border-color:#e3c8c8;color:#7a4444}
+.status{background:#e8eee3;color:#4c6d4f}
+/* --- NOEMA pages --- */
+.section-head{display:flex;justify-content:space-between;align-items:center;margin:22px 0 12px}
+.section-head h2{font-size:16px;margin:0}
+.section-head small{color:var(--muted);margin-left:8px}
+.ov-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:13px;margin-bottom:8px}
+.ov-stat{background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:16px;display:flex;gap:12px;align-items:center}
+.ov-stat b{font:500 28px Georgia,serif;color:var(--accent)}
+.ov-stat span{color:var(--muted);font-size:11px}
+.steps{display:grid;grid-template-columns:repeat(5,1fr);border:1px solid var(--line);border-radius:10px;background:var(--paper);overflow:hidden}
+.step{padding:15px 14px;text-align:left;border:0;border-right:1px solid var(--line);border-radius:0;background:none;min-width:0}
+.step:last-child{border-right:0}
+.step .n{font:400 20px Georgia,serif;color:#a1ac9e}
+.step b{display:block;margin:4px 0 1px;font-size:12px}
+.step small{color:var(--muted);font-size:10px}
+.gallery-tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:13px}
+.tile{min-width:0;background:var(--paper);border:1px solid var(--line);border-radius:9px;overflow:hidden;cursor:pointer;text-align:left;padding:0}
+.tile:hover{transform:translateY(-2px);box-shadow:0 12px 40px #26392b14}
+.tile-img{aspect-ratio:1.38;position:relative;overflow:hidden;background:#dce1d8}
+.tile-img img{width:100%;height:100%;object-fit:cover;display:block}
+.tile-img .tag{position:absolute;top:9px;left:9px;background:#fffdf0d9;padding:3px 7px;border-radius:4px;font-size:9px;color:#455248}
+.tile-img .urlonly{display:grid;place-items:center;height:100%;color:var(--muted);font-size:11px;padding:10px;text-align:center}
+.tile-body{padding:10px 12px 12px}
+.tile-body b{display:block;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile-body p{margin:3px 0 9px;color:var(--muted);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile-foot{display:flex;justify-content:space-between;color:#8b9387;font-size:10px}
+.badge{display:inline-block;font-size:10px;padding:3px 7px;background:#e8eee3;color:#4c6d4f;border-radius:4px}
+.badge.pending{background:#f3ead9;color:#8a6d3b}
+.toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:14px}
+.toolbar input{flex:0 1 320px}
+.panel{padding:20px;min-width:0}
+.panel h3{margin:0 0 12px;font-size:14px}
+.wide-split{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);gap:16px;align-items:start}
+.wide-split>div{display:grid;gap:16px}
+.field{display:grid;gap:5px;margin:0 0 14px}
+.field>span,.field label{font-size:11px;color:#6f776c;font-weight:600}
+.field textarea,.field input,.field select{width:100%}
+.hint{color:var(--muted);font-size:11px}
+.prompt-out{white-space:pre-wrap;background:#f0f2ec;border:1px solid #e0e5dc;border-radius:8px;padding:15px;min-height:120px;font-size:13px;line-height:1.8;overflow-wrap:anywhere}
+.prompt-out.small{min-height:40px}
+.actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.style-field{border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:12px}
+.style-field h4{margin:0 0 8px;font-size:12px}
+.style-field h4 small{color:var(--muted);font-weight:400}
+.src-tag{font-size:10px;color:#4c6d4f;background:#e8eee3;border-radius:4px;padding:2px 6px}
+.kv-row{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--line);font-size:12px}
+.kv-row:last-child{border-bottom:0}
+.kv-row .k{color:var(--muted);flex:0 0 92px}
+.diff-from{color:#a05548;text-decoration:line-through}
+.diff-to{color:#3c5b4b;font-weight:600}
+.empty{padding:34px;text-align:center;color:var(--muted);border:1px dashed #d9ddd4;border-radius:8px}
+.swatches{display:flex;gap:3px}
+.swatches i{width:10px;height:10px;border-radius:50%;border:1px solid #0000000c}
+@media(max-width:1050px){.gallery-tiles{grid-template-columns:repeat(3,minmax(0,1fr))}.ov-stats{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:730px){.gallery-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}.wide-split{grid-template-columns:1fr}.steps{grid-template-columns:repeat(5,minmax(80px,1fr));overflow:auto}}
