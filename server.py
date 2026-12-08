@@ -4,6 +4,7 @@ from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import psutil
 import studio_agent
+import video_archive
 import studio_domain
 
 ROOT=Path(__file__).resolve().parent
@@ -273,6 +274,8 @@ def worker():
             poster=subprocess.run([str(FF),'-v','error','-y','-ss','0.1','-i',str(output),'-frames:v','1','-vf','scale=480:-2',str(folder/'poster.jpg')],capture_output=True,creationflags=subprocess.CREATE_NO_WINDOW)
             if poster.returncode or not (folder/'poster.jpg').is_file():raise RuntimeError('封面抽帧失败，MP4 已保留：'+poster.stderr.decode('utf-8','replace')[-1000:])
             if cancelled(jid):raise InterruptedError('已取消；已生成的视频仍保留在任务文件夹')
+            update(jid,stage='保存后期视频副本')
+            video_archive.archive_video(ROOT,output,jid)
             update(jid,status='completed',stage='已生成 · 待审片',progress=1,output=str(output))
             try:
                 with domain_conn() as dc:
@@ -498,6 +501,9 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/action':
                 action=data['action']
                 if action=='pause':setsetting('paused',bool(data['value']));wake.set();return self.reply({'ok':True})
+                if action=='video-folder':
+                    (ROOT/'成片视频').mkdir(exist_ok=True)
+                    os.startfile(str(ROOT/'成片视频'));return self.reply({'ok':True})
                 r=job(data['id'])
                 if action=='cancel':
                     if r['status'] in ['queued','running']:
@@ -519,6 +525,7 @@ def agent():
     return studio_agent.Agent(sys.modules[__name__])
 
 def main():
+    video_archive.backfill(ROOT)
     server=ThreadingHTTPServer(('127.0.0.1',PORT),Handler);initialize();threading.Thread(target=worker,daemon=True).start();print('AI 视频工作台 '+URL,flush=True)
     agent().initialize()
     threading.Thread(target=agent().loop,daemon=True).start()

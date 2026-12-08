@@ -24,3 +24,5 @@ __pycache__/
 *.png
 *.jpg
 *.webp
+
+/成片视频/
