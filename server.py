@@ -4,6 +4,7 @@ from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import psutil
 import studio_agent
+import studio_domain
 
 ROOT=Path(__file__).resolve().parent
 H3 = Path(os.environ.get('CATFYUI_H3_ROOT') or ROOT / 'engines' / 'FreeVideo-H3')
@@ -31,6 +32,9 @@ def initialize():
         CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,title TEXT,status TEXT,options TEXT,created REAL,updated REAL,progress REAL DEFAULT 0,stage TEXT,error TEXT DEFAULT '',output TEXT DEFAULT '',cancel INTEGER DEFAULT 0);
         ''')
         c.execute("UPDATE jobs SET status='interrupted',stage='服务曾中断，请重试；保留原任务',updated=? WHERE status='running'",(time.time(),))
+    dconn=studio_domain.connect(DB)
+    try:studio_domain.migrate(dconn)
+    finally:dconn.close()
     templates={'h3':H3/'example_workflows/FreeVideo-All-in-One.json','wan':COMFY/'user/default/workflows/wan22_5b_i2v_template.json'}
     for name,source in templates.items():
         dest=ROOT/'workflows'/f'{name}-source.json'
@@ -270,6 +274,12 @@ def worker():
             if poster.returncode or not (folder/'poster.jpg').is_file():raise RuntimeError('封面抽帧失败，MP4 已保留：'+poster.stderr.decode('utf-8','replace')[-1000:])
             if cancelled(jid):raise InterruptedError('已取消；已生成的视频仍保留在任务文件夹')
             update(jid,status='completed',stage='已生成 · 待审片',progress=1,output=str(output))
+            try:
+                with domain_conn() as dc:
+                    jrow=dc.execute('SELECT project_id,prompt_version_id FROM jobs WHERE id=?',(jid,)).fetchone()
+                    studio_domain.register_job_output(dc,ROOT,jid,output,jrow['project_id'] if jrow else None,jrow['prompt_version_id'] if jrow else None,o['workflow'])
+            except Exception:
+                (folder/'registration-error.log').write_text(traceback.format_exc(),encoding='utf-8')
             scratch=folder/'video.artifacts/rgb.npy'
             if scratch.is_file():scratch.unlink()
         except InterruptedError as e:update(jid,status='cancelled',stage=str(e))
@@ -313,6 +323,14 @@ def batch_parse(path,base):
     if len(rows)>500:raise ValueError('单次最多导入 500 镜')
     return rows
 
+@contextlib.contextmanager
+def domain_conn():
+    c=studio_domain.connect(DB)
+    try:yield c
+    finally:c.close()
+def v1_status(code):
+    return {'revision_conflict':409,'dependency_exists':409,'validation':400,'file_missing':404}.get(code,400)
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version='HTTP/1.1'
     def log_message(self,*args):pass
@@ -349,6 +367,8 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/style.css':return self.file(ROOT/'style.css')
             if path=='/agent.js':return self.file(ROOT/'agent.js')
             if path=='/agent.css':return self.file(ROOT/'agent.css')
+            if path=='/noema.js':return self.file(ROOT/'noema.js')
+            if path=='/noema.css':return self.file(ROOT/'noema.css')
             if path=='/api/agent':return self.reply(agent().state())
             if path=='/api/state':
                 with db() as c:items=[dict(r) for r in c.execute('SELECT * FROM jobs ORDER BY created DESC,id DESC LIMIT 1000')]
@@ -372,9 +392,28 @@ class Handler(BaseHTTPRequestHandler):
                 if kind=='options':return self.reply(r['options'])
                 if kind=='video' and r['output']:return self.file(r['output'],'download' in q)
                 return self.reply({'error':'尚未生成'},404)
+            if path.startswith('/media/blob/'):
+                bid=path.split('/')[-1]
+                with domain_conn() as c:
+                    row=c.execute('SELECT * FROM blobs WHERE id=?',(bid,)).fetchone()
+                if not row:return self.reply({'error':'文件不存在','code':'file_missing'},404)
+                return self.file(studio_domain.blob_abspath(ROOT,dict(row)))
+            if path.startswith('/api/v1/'):
+                with domain_conn() as c:
+                    if path=='/api/v1/projects':return self.reply({'projects':studio_domain.list_projects(c)})
+                    if path=='/api/v1/references':return self.reply({'references':studio_domain.list_references(c,q.get('project_id',[None])[0],q.get('q',[None])[0],q.get('tag',[None])[0])})
+                    if path=='/api/v1/components':return self.reply({'components':studio_domain.list_components(c,q.get('kind',[None])[0])})
+                    if path.startswith('/api/v1/components/'):return self.reply(studio_domain.get_component(c,path.split('/')[-1]))
+                    if path=='/api/v1/styles/diff':return self.reply(studio_domain.diff_style_versions(c,q['from'][0],q['to'][0]))
+                    if path=='/api/v1/styles':return self.reply({'styles':studio_domain.list_style_versions(c,q['project_id'][0])})
+                    if path.startswith('/api/v1/styles/'):return self.reply(studio_domain.get_style_version(c,path.split('/')[-1]))
+                    if path=='/api/v1/prompts':return self.reply({'prompts':studio_domain.list_prompt_versions(c,q.get('project_id',[None])[0])})
+                    if path.startswith('/api/v1/prompts/'):return self.reply(studio_domain.get_prompt_version(c,path.split('/')[-1]))
+                return self.reply({'error':'不存在'},404)
             if path=='/template.csv':return self.file(ROOT/'分镜导入模板.csv',True)
             return self.reply({'error':'不存在'},404)
         except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):pass
+        except studio_domain.DomainError as e:self.reply({'error':str(e),'code':e.code},v1_status(e.code))
         except Exception as e:self.reply({'error':str(e)},400)
     def do_POST(self):
         if not self.safe():return self.reply({'error':'来源不允许'},403)
@@ -391,8 +430,31 @@ class Handler(BaseHTTPRequestHandler):
                     with Image.open(dest) as im:im.verify()
                 except Exception:dest.unlink();raise ValueError('不是有效的图片文件')
                 return self.reply(asset(dest))
+            if path=='/api/v1/references/upload':
+                name=Path(q.get('name',['image.png'])[0].replace('\\','/')).name
+                if Path(name).suffix.lower() not in studio_domain.IMAGE_EXTS or not 0<length<80*1024**2:raise ValueError('支持小于 80 MB 的图片')
+                raw=self.rfile.read(length)
+                from PIL import Image
+                try:
+                    with Image.open(io.BytesIO(raw)) as im:im.verify()
+                except Exception:raise ValueError('不是有效的图片文件')
+                meta={k:q[k][0] for k in ['title','learn_what','category','source_url','creator','rights_status','notes'] if k in q}
+                meta['tags']=[x.strip() for x in q.get('tags',[''])[0].split(',') if x.strip()]
+                meta['palette']=[x.strip() for x in q.get('palette',[''])[0].split(',') if x.strip()]
+                with domain_conn() as c:return self.reply(studio_domain.import_reference_bytes(c,ROOT,q.get('project_id',['dream-archive'])[0],name,raw,meta))
             if length>8*1024**2:raise ValueError('请求过大')
             data=json.loads(self.rfile.read(length) or '{}')
+            if path.startswith('/api/v1/'):
+                with domain_conn() as c:
+                    if path=='/api/v1/projects':return self.reply(studio_domain.create_project(c,data.get('name',''),data.get('slug'),data.get('brief','')))
+                    if path=='/api/v1/references/url':return self.reply(studio_domain.create_url_reference(c,data.get('project_id'),data))
+                    if path=='/api/v1/references/update':return self.reply(studio_domain.update_reference(c,data['id'],data.get('fields',{}),data['revision']))
+                    if path=='/api/v1/references/delete':studio_domain.delete_reference(c,data['id']);return self.reply({'ok':True})
+                    if path=='/api/v1/components':return self.reply(studio_domain.create_component(c,data.get('kind',''),data.get('name',''),data.get('content',''),data.get('source_reference_ids',[]),data.get('scope','shared')))
+                    if path=='/api/v1/components/version':return self.reply(studio_domain.add_component_version(c,data['component_id'],data.get('content',''),data.get('source_reference_ids',[]),data.get('note','')))
+                    if path=='/api/v1/styles':return self.reply(studio_domain.create_style_version(c,data['project_id'],data.get('fields',{}),data.get('note','')))
+                    if path=='/api/v1/prompts/compile':return self.reply(studio_domain.compile_prompt(c,data.get('project_id'),data.get('purpose','kv'),data.get('subject',''),data.get('selected_fields'),data.get('overrides'),data.get('style_version_id')))
+                return self.reply({'error':'不存在'},404)
             if path.startswith('/api/agent/'):
                 return self.reply(agent().action(path.rsplit('/',1)[-1],data))
             if path=='/api/settings':
@@ -413,7 +475,11 @@ class Handler(BaseHTTPRequestHandler):
                     if len(found)>=5000:break
                 setsetting('asset_root',str(root));return self.reply({'count':len(found)})
             if path=='/api/enqueue':
-                options=[validate(data['options'])];return self.reply({'ids':enqueue(options)})
+                options=[validate(data['options'])];ids=enqueue(options)
+                if data.get('project_id') or data.get('prompt_version_id'):
+                    with domain_conn() as c:
+                        for jid in ids:studio_domain.link_job_context(c,jid,data.get('project_id'),data.get('prompt_version_id'),data.get('shot_id'),data.get('experiment_case_id'))
+                return self.reply({'ids':ids})
             if path=='/api/batch/preview':
                 token=data['token']
                 if Path(token).name!=token:raise ValueError('无效文件')
@@ -445,6 +511,7 @@ class Handler(BaseHTTPRequestHandler):
                 if active or any(r['status']=='running' for r in self._jobs()):raise ValueError('请先完成或取消正在运行的任务')
                 stopped.set();self.reply({'ok':True});threading.Thread(target=self.server.shutdown,daemon=True).start();return
             return self.reply({'error':'不存在'},404)
+        except studio_domain.DomainError as e:self.reply({'error':str(e),'code':e.code},v1_status(e.code))
         except Exception as e:self.reply({'error':str(e)},400)
     def _jobs(self):
         with db() as c:return [dict(r) for r in c.execute('SELECT status FROM jobs')]
