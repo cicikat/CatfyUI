@@ -8,9 +8,11 @@ import video_archive
 import studio_domain
 
 ROOT=Path(__file__).resolve().parent
-H3 = Path(os.environ.get('CATFYUI_H3_ROOT') or ROOT / 'engines' / 'FreeVideo-H3')
-COMFY = Path(os.environ.get('CATFYUI_COMFY_ROOT') or ROOT / 'engines' / 'ComfyUI')
-FF = Path(os.environ.get('CATFYUI_FFMPEG') or shutil.which('ffmpeg') or ROOT / 'ffmpeg.exe')
+def engine_path(env, candidates):
+    return Path(os.environ.get(env) or next((str(p) for p in candidates if p.is_dir()),str(candidates[-1])))
+H3 = engine_path('CATFYUI_H3_ROOT',[Path('D:/aii/FreeVideo-H3'),ROOT/'engines/FreeVideo-H3'])
+COMFY = engine_path('CATFYUI_COMFY_ROOT',[Path('D:/aii/ComfyUI-Wan22'),ROOT/'engines/ComfyUI'])
+FF = Path(os.environ.get('CATFYUI_FFMPEG') or shutil.which('ffmpeg') or next(iter(Path('D:/aii/ffmpeg-master-latest-win64-gpl-shared').glob('**/ffmpeg.exe')),ROOT/'ffmpeg.exe'))
 PORT=int(os.environ.get('VIDEO_STUDIO_PORT','8788')); URL=f'http://127.0.0.1:{PORT}'
 for name in ['data','assets','jobs','workflows']: (ROOT/name).mkdir(exist_ok=True)
 DB=ROOT/'data/studio.sqlite'; mutex=threading.RLock(); wake=threading.Event(); stopped=threading.Event(); active={}; runtime={'phase':'就绪'}
@@ -65,6 +67,44 @@ def workflows():
     if not FF.is_file():
         missing.append('FFmpeg')
     return [dict(id='h3-'+t,name='H3 '+t.title(),ready=h3ready,adapter='H3 原生引擎 · 现有 JSON 适配',detail=desc if h3ready else '需要配置 FreeVideo-H3、工作流及 FFmpeg') for t,desc in [('light','快速预览 · 8 + 3 步'),('high','正式素材 · 16 步'),('max','精细生成 · 20 步')]]+[dict(id='wan22',name='Wan 2.2',ready=not missing,adapter='ComfyUI · 现有 JSON 工作流',detail='缺少模型：'+', '.join(missing) if missing else 'TI2V 5B · 首帧 / 文生视频')]
+preparation={'status':'idle','workflow':'','message':''}
+prepare_lock=threading.Lock()
+def engine_env():
+    folder=Path('D:/gcwj_temp_all/codex_gcwj/CatfyUI-runtime')
+    folder.mkdir(parents=True,exist_ok=True)
+    return dict(os.environ,TEMP=str(folder),TMP=str(folder),TMPDIR=str(folder),PYTHONDONTWRITEBYTECODE='1')
+
+def initialize_templates():
+    for name,source in {'h3':H3/'example_workflows/FreeVideo-All-in-One.json','wan':COMFY/'user/default/workflows/wan22_5b_i2v_template.json'}.items():
+        dest=ROOT/'workflows'/f'{name}-source.json'
+        if not dest.exists() and source.is_file():shutil.copy2(source,dest)
+
+def prepare_engine(workflow):
+    if workflow not in {w['id'] for w in workflows()}:raise ValueError('未知工作流')
+    with prepare_lock:
+        if preparation['status']=='running':return dict(preparation)
+        if active or (workflow!='wan22' and resource_busy()):raise ValueError('引擎正在运行，请等待当前任务结束')
+        preparation.update(status='running',workflow=workflow,message='正在启动本机工作流…')
+    def run():
+        try:
+            initialize_templates()
+            model=next(w for w in workflows() if w['id']==workflow)
+            if not model['ready']:raise RuntimeError(model['detail'])
+            if workflow=='wan22':
+                start_comfy()
+                message='Wan 2.2 已启动，可以生成'
+            else:
+                m=read(H3/'machine.json')
+                for key in ('python','cache','base','checkpoint','model_paths'):
+                    if not Path(m.get(key,'__missing__')).exists():raise RuntimeError('H3 运行文件缺失：'+key)
+                result=subprocess.run([m['python'],'-c',"import torch; assert torch.cuda.is_available(), '未检测到可用 GPU'"],env=engine_env(),capture_output=True,timeout=120,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+                if result.returncode:raise RuntimeError('H3 启动检查失败：'+result.stderr.decode('utf-8','replace')[-800:])
+                message='H3 已就绪，生成时自动加载模型'
+            preparation.update(status='ready',message=message)
+        except Exception as e:preparation.update(status='error',message=str(e))
+    threading.Thread(target=run,daemon=True).start()
+    return dict(preparation)
+
 def default_asset_root():
     return str(ROOT / 'assets')
 def validate(raw,require_ready=True,asset_connection=None):
@@ -164,7 +204,7 @@ def h3_plan(o,folder):
     return argv
 def execute_h3(jid,o,folder):
     wait_resources(jid); argv=h3_plan(o,folder);write(folder/'command.json',argv);started=time.monotonic()
-    env=dict(os.environ,FREEVIDEO_HOME=str(H3),PYTHONPATH=str(H3),PYTHONUTF8='1',PYTHONIOENCODING='utf-8');env['PATH']=str(FF.parent)+os.pathsep+env.get('PATH','')
+    env=dict(engine_env(),FREEVIDEO_HOME=str(H3),PYTHONPATH=str(H3),PYTHONUTF8='1',PYTHONIOENCODING='utf-8');env['PATH']=str(FF.parent)+os.pathsep+env.get('PATH','')
     with (folder/'generate.log').open('w',encoding='utf-8') as log:
         proc=subprocess.Popen(argv,cwd=H3,env=env,stdout=log,stderr=subprocess.STDOUT,creationflags=subprocess.CREATE_NO_WINDOW)
         active.update(jid=jid,proc=proc)
@@ -217,18 +257,24 @@ def wan_graph(o,folder):
         if typ=='SaveVideo':inputs.update(filename_prefix='VideoStudio/'+folder.name,format='mp4',codec='h264')
         graph[str(n['id'])]={'class_type':typ,'inputs':inputs}
     write(folder/'api-workflow.json',graph);return graph
+comfy_start_lock=threading.Lock()
+def start_comfy(cancel=lambda: False):
+    with comfy_start_lock:
+        try:req('/system_stats');return
+        except Exception:pass
+        if resource_busy():raise RuntimeError('其他引擎正在运行，请稍后重试 Wan')
+        with (ROOT/'data/comfy.log').open('ab') as log:
+            proc=subprocess.Popen([os.environ.get('CATFYUI_COMFY_PYTHON') or str(COMFY/'.venv/Scripts/python.exe'),str(COMFY/'main.py'),'--listen','127.0.0.1','--port','8188','--lowvram','--disable-auto-launch'],cwd=COMFY,env=engine_env(),stdout=log,stderr=subprocess.STDOUT,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        for _ in range(90):
+            if cancel():raise InterruptedError('已取消')
+            if proc.poll() is not None:raise RuntimeError('ComfyUI 启动失败，查看 data/comfy.log')
+            try:req('/system_stats');return
+            except Exception:time.sleep(2)
+        raise RuntimeError('ComfyUI 启动超时，查看 data/comfy.log 后重试')
+
 def execute_wan(jid,o,folder):
     # The adapter never interrupts global Comfy work; it deletes only its queued prompt.
-    try:req('/system_stats')
-    except Exception:
-        if resource_busy():raise RuntimeError('其他引擎正在运行，请稍后重试 Wan')
-        log=(ROOT/'data/comfy.log').open('ab')
-        subprocess.Popen([os.environ.get('CATFYUI_COMFY_PYTHON') or str(COMFY/'.venv/Scripts/python.exe'),str(COMFY/'main.py'),'--listen','127.0.0.1','--port','8188','--lowvram','--disable-auto-launch'],cwd=COMFY,stdout=log,stderr=subprocess.STDOUT,creationflags=subprocess.CREATE_NO_WINDOW);log.close()
-        for _ in range(90):
-            if cancelled(jid):raise InterruptedError('已取消')
-            try:req('/system_stats');break
-            except Exception:time.sleep(2)
-        else:raise RuntimeError('ComfyUI 启动失败，查看 data/comfy.log')
+    start_comfy(lambda: cancelled(jid))
     graph=wan_graph(o,folder); info=req('/object_info')
     absent=[n['class_type'] for n in graph.values() if n['class_type'] not in info]
     if absent:raise RuntimeError('ComfyUI 缺少节点：'+', '.join(absent))
@@ -376,7 +422,7 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/state':
                 with db() as c:items=[dict(r) for r in c.execute('SELECT * FROM jobs ORDER BY created DESC,id DESC LIMIT 1000')]
                 for r in items:r['options']=json.loads(r['options'])
-                return self.reply({'jobs':items,'workflows':workflows(),'paused':setting('paused',False),'drafts':setting('drafts',{}),'asset_root':setting('asset_root',default_asset_root()),'defaults':DEFAULT,'busy':resource_busy(),'url':URL})
+                return self.reply({'preparation':dict(preparation),'jobs':items,'workflows':workflows(),'paused':setting('paused',False),'drafts':setting('drafts',{}),'asset_root':setting('asset_root',default_asset_root()),'defaults':DEFAULT,'busy':resource_busy(),'url':URL})
             if path=='/api/assets':
                 term=q.get('q',[''])[0]
                 with db() as c:items=[dict(r) for r in c.execute('SELECT * FROM assets WHERE name LIKE ? ORDER BY name LIMIT 1000',('%'+term+'%',))]
@@ -498,6 +544,7 @@ class Handler(BaseHTTPRequestHandler):
                     if marker.exists():raise ValueError('本批已经提交，请勿重复提交')
                     ids=enqueue([validate(r['options']) for r in rows]);marker.write_text(dumps(ids),encoding='utf-8')
                 return self.reply({'ids':ids})
+            if path=='/api/engine/prepare':return self.reply(prepare_engine(data.get('workflow','')))
             if path=='/api/action':
                 action=data['action']
                 if action=='pause':setsetting('paused',bool(data['value']));wake.set();return self.reply({'ok':True})
@@ -525,6 +572,7 @@ def agent():
     return studio_agent.Agent(sys.modules[__name__])
 
 def main():
+    initialize_templates()
     video_archive.backfill(ROOT)
     server=ThreadingHTTPServer(('127.0.0.1',PORT),Handler);initialize();threading.Thread(target=worker,daemon=True).start();print('AI 视频工作台 '+URL,flush=True)
     agent().initialize()

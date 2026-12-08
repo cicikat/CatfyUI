@@ -5,6 +5,7 @@ data, no engines: H3/Wan report not-ready, so generation itself is NOT
 exercised here (marked unverified on real hardware in the baseline doc).
 """
 import io
+import os
 import json
 import shutil
 import subprocess
@@ -35,7 +36,7 @@ def server(tmp_path_factory):
     for pat in ("*.py", "*.html", "*.js", "*.css", "*.csv"):
         for f in REPO.glob(pat):
             shutil.copy2(f, work / f.name)
-    env = {"VIDEO_STUDIO_PORT": str(PORT), "PATH": "/usr/bin:/bin:/usr/local/bin"}
+    env = dict(os.environ, VIDEO_STUDIO_PORT=str(PORT), CATFYUI_H3_ROOT=str(work / "engines/H3"), CATFYUI_COMFY_ROOT=str(work / "engines/ComfyUI"), PYTHONDONTWRITEBYTECODE="1")
     proc = subprocess.Popen([sys.executable, str(work / "server.py")], cwd=work,
                             env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     try:

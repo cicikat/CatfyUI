@@ -92,3 +92,20 @@ dialog{background:var(--paper);color:var(--text);border:1px solid var(--line);bo
 .swatches i{width:10px;height:10px;border-radius:50%;border:1px solid #0000000c}
 @media(max-width:1050px){.gallery-tiles{grid-template-columns:repeat(3,minmax(0,1fr))}.ov-stats{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:730px){.gallery-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}.wide-split{grid-template-columns:1fr}.steps{grid-template-columns:repeat(5,minmax(80px,1fr));overflow:auto}}
+
+.theme-toggle{width:34px;height:34px;padding:0;border-radius:50%;font-size:21px;display:grid;place-items:center;flex-shrink:0}
+.section-label{flex-wrap:wrap;gap:10px}.section-label #startWorkflow{font-size:11px;padding:7px 11px;letter-spacing:0;text-transform:none}
+#workflowStatus:not(:empty){margin:10px 0;line-height:1.7}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#151a18;--paper:#1e2521;--panel:#1e2521;--panel2:#29332c;--line:#38443b;--muted:#a6b2a8;--text:#e4ebe4;--accent:#a6c7a8;--accentdim:#2b3e30;--side:#19201b}
+[data-theme="dark"] :is(input,textarea,select,.prompt-wrap,.drop-zone,.workspace,.project-switch-label select){background:#18201b;border-color:var(--line);color:var(--text)}
+[data-theme="dark"] :is(.nav,.field>span,.field label,.local-badge,.tile-foot){color:var(--muted)}
+[data-theme="dark"] :is(.nav.active,.model-card.selected,.status,.badge,.src-tag){background:#304634;color:#c6dfc8}
+[data-theme="dark"] button:hover{background:#303e33}
+[data-theme="dark"] :is(button.primary,.primary){background:var(--accent);color:#18251c}
+[data-theme="dark"] .primary:hover{background:#c0dcc0}
+[data-theme="dark"] :is(.prompt-out,#logBody,.queue-info,.batch-drop){background:#18221b;border-color:var(--line);color:var(--text)}
+[data-theme="dark"] :is(.warning,.badge.pending){background:#3c3026;border-color:#68503a;color:#f0cf9e}
+[data-theme="dark"] :is(.tile-img,.nav em){background:#2c3a2f;color:var(--text)}
+[data-theme="dark"] :is(.empty,.frame-actions,.video-buttons,.task,th){border-color:var(--line)}
+[data-theme="dark"] th{background:var(--panel2);color:var(--text)}
+[data-theme="dark"] .diff-to{color:#b4d8b5}
