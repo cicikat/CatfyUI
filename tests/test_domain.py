@@ -195,6 +195,20 @@ def test_edges_prevent_cycles(conn, root):
         D.add_edge(conn, va, va, "derived_from")
 
 
+def test_link_job_context_and_prompt_snapshot(conn):
+    conn.execute("INSERT INTO jobs(id,title,status,options,created,updated,stage) "
+                 "VALUES('jobctx','t','queued','{}',1,2,'q')")
+    conn.commit()
+    p = D.compile_prompt(conn, "dream-archive", purpose="h3", subject="corridor dolly")
+    D.link_job_context(conn, "jobctx", project_id="dream-archive", prompt_version_id=p["id"])
+    row = dict(conn.execute("SELECT project_id,prompt_version_id FROM jobs WHERE id='jobctx'").fetchone())
+    proj = D.get_project(conn, "dream-archive")
+    assert row["project_id"] == proj["id"] and row["prompt_version_id"] == p["id"]
+    # later style changes must not rewrite the enqueued prompt snapshot
+    D.create_style_version(conn, "dream-archive", {"core": {"value": "unrelated later style"}})
+    assert D.get_prompt_version(conn, p["id"])["positive"] == p["positive"]
+
+
 def test_register_job_output_idempotent(conn, root, tmp_path):
     out = tmp_path / "video.mp4"
     out.write_bytes(b"fake-mp4-bytes")
